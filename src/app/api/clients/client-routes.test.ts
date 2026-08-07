@@ -269,7 +269,8 @@ describe("GET /api/clients/[id]/torrents", () => {
     const data = await response.json()
 
     expect(response.status).toBe(502)
-    expect(data.error).toBe("Failed to fetch torrents")
+    // Auth failures are surfaced distinctly rather than masked as a generic fetch failure.
+    expect(data.error).toBe("Authentication failed")
   })
 
   it("returns 502 when qBT connection times out", async () => {

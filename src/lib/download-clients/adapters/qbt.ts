@@ -33,8 +33,8 @@ export class QbtClientAdapter implements ClientAdapter {
 
   async testConnection(): Promise<void> {
     invalidateSession(this.baseUrl)
-    const sid = await login(this.host, this.port, this.ssl, this.username, this.password)
-    await qbtGetTransferInfo(this.baseUrl, sid)
+    const { name, value } = await login(this.host, this.port, this.ssl, this.username, this.password)
+    await qbtGetTransferInfo(this.baseUrl, value, name)
   }
 
   async getTorrents(options?: { tag?: string; filter?: string }): Promise<TorrentRecord[]> {
@@ -44,7 +44,8 @@ export class QbtClientAdapter implements ClientAdapter {
       this.ssl,
       this.username,
       this.password,
-      (baseUrl, sid) => qbtGetTorrents(baseUrl, sid, options?.tag, options?.filter)
+      (baseUrl, sid, cookieName) =>
+        qbtGetTorrents(baseUrl, sid, options?.tag, options?.filter, cookieName)
     )
     return raw.map((t) => mapQbtTorrent(t as unknown as Record<string, unknown>))
   }
@@ -56,7 +57,7 @@ export class QbtClientAdapter implements ClientAdapter {
       this.ssl,
       this.username,
       this.password,
-      (baseUrl, sid) => qbtGetTransferInfo(baseUrl, sid)
+      (baseUrl, sid, cookieName) => qbtGetTransferInfo(baseUrl, sid, cookieName)
     )
     return { uploadSpeed: info.up_info_speed, downloadSpeed: info.dl_info_speed }
   }
@@ -68,7 +69,7 @@ export class QbtClientAdapter implements ClientAdapter {
       this.ssl,
       this.username,
       this.password,
-      (baseUrl, sid) => syncMaindata(baseUrl, sid, rid)
+      (baseUrl, sid, cookieName) => syncMaindata(baseUrl, sid, rid, cookieName)
     )
     return {
       rid: raw.rid,
