@@ -28,15 +28,28 @@ describe("login", () => {
     vi.restoreAllMocks()
   })
 
-  it("returns the SID cookie value on successful login", async () => {
+  it("returns the SID cookie name and value on successful login (WebUI < 5.2)", async () => {
     vi.spyOn(global, "fetch").mockResolvedValueOnce({
       ok: true,
       text: async () => "Ok.",
       headers: new Headers({ "set-cookie": "SID=abc123xyz; Path=/; HttpOnly" }),
     } as Response)
 
-    const sid = await login("localhost", 8080, false, "admin", "password")
-    expect(sid).toBe("abc123xyz")
+    const cookie = await login("localhost", 8080, false, "admin", "password")
+    expect(cookie.name).toBe("SID")
+    expect(cookie.value).toBe("abc123xyz")
+  })
+
+  it("returns the QBT_SID_<port> cookie name and value on successful login (WebUI >= 5.2)", async () => {
+    vi.spyOn(global, "fetch").mockResolvedValueOnce({
+      ok: true,
+      text: async () => "Ok.",
+      headers: new Headers({ "set-cookie": "QBT_SID_7070=abc123xyz; Path=/; HttpOnly" }),
+    } as Response)
+
+    const cookie = await login("localhost", 7070, false, "admin", "password")
+    expect(cookie.name).toBe("QBT_SID_7070")
+    expect(cookie.value).toBe("abc123xyz")
   })
 
   it("sends a POST to the correct URL with form-encoded body", async () => {
@@ -190,6 +203,18 @@ describe("getTorrents", () => {
 
     const init = fetchSpy.mock.calls[0][1] as RequestInit
     expect((init.headers as Record<string, string>).Cookie).toBe("SID=testSID99")
+  })
+
+  it("sends the QBT_SID_<port> cookie name when provided (WebUI >= 5.2)", async () => {
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValueOnce({
+      ok: true,
+      json: async () => [],
+    } as Response)
+
+    await getTorrents("http://localhost:7070", "testSID99", undefined, undefined, "QBT_SID_7070")
+
+    const init = fetchSpy.mock.calls[0][1] as RequestInit
+    expect((init.headers as Record<string, string>).Cookie).toBe("QBT_SID_7070=testSID99")
   })
 
   it("calls the correct endpoint", async () => {

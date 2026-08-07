@@ -2,8 +2,8 @@
 //
 // Available functions:
 //   buildBaseUrl          - Construct base URL from host/port/ssl
-//   login                 - Authenticate with qBittorrent Web API, returns SID cookie
-//   getSession            - Return cached SID or perform a fresh login
+//   login                 - Authenticate with qBittorrent Web API, returns session cookie {name, value}
+//   getSession            - Return cached session cookie or perform a fresh login
 //   invalidateSession     - Remove a cached SID (i.e after 403)
 //   clearAllSessions      - Remove all cached SIDs (called on logout)
 //   withSessionRetry      - Run an operation with automatic session retry on expiry
@@ -54,30 +54,40 @@ export function buildBaseUrl(host: string, port: number, ssl: boolean): string {
 }
 
 // ---------------------------------------------------------------------------
-// SID session cache to avoid re-authenticating on every poll cycle.
+// Session cookie cache to avoid re-authenticating on every poll cycle.
+//
+// qBittorrent's WebUI cookie is named "SID" on WebUI < 5.2 and
+// "QBT_SID_<port>" on WebUI >= 5.2 (see qbittorrent/qBittorrent#24190), so
+// the actual cookie name has to be detected at login time and threaded
+// through to every subsequent authenticated request.
 // ---------------------------------------------------------------------------
 
+interface SessionCookie {
+  name: string
+  value: string
+}
+
 const gSid = globalThis as typeof globalThis & {
-  __qbtSidCache?: Map<string, string>
+  __qbtSidCache?: Map<string, SessionCookie>
 }
 if (!gSid.__qbtSidCache) gSid.__qbtSidCache = new Map()
 const sidCache = gSid.__qbtSidCache
 
-/** Get a cached SID or perform a fresh login. */
+/** Get a cached session cookie or perform a fresh login. */
 export async function getSession(
   host: string,
   port: number,
   ssl: boolean,
   username: string,
   password: string
-): Promise<{ baseUrl: string; sid: string }> {
+): Promise<{ baseUrl: string; sid: string; cookieName: string }> {
   const baseUrl = buildBaseUrl(host, port, ssl)
   const cached = sidCache.get(baseUrl)
-  if (cached) return { baseUrl, sid: cached }
+  if (cached) return { baseUrl, sid: cached.value, cookieName: cached.name }
 
-  const sid = await login(host, port, ssl, username, password)
-  sidCache.set(baseUrl, sid)
-  return { baseUrl, sid }
+  const cookie = await login(host, port, ssl, username, password)
+  sidCache.set(baseUrl, cookie)
+  return { baseUrl, sid: cookie.value, cookieName: cookie.name }
 }
 
 /** Invalidate a cached SID */
@@ -107,20 +117,25 @@ export async function withSessionRetry<T>(
   ssl: boolean,
   username: string,
   password: string,
-  op: (baseUrl: string, sid: string) => Promise<T>
+  op: (baseUrl: string, sid: string, cookieName: string) => Promise<T>
 ): Promise<T> {
-  const { baseUrl, sid } = await getSession(host, port, ssl, username, password)
+  const { baseUrl, sid, cookieName } = await getSession(host, port, ssl, username, password)
   try {
-    return await op(baseUrl, sid)
+    return await op(baseUrl, sid, cookieName)
   } catch (err) {
     if (err instanceof Error && err.message === "Session expired") {
       invalidateSession(baseUrl)
       const fresh = await getSession(host, port, ssl, username, password)
-      return await op(baseUrl, fresh.sid)
+      return await op(baseUrl, fresh.sid, fresh.cookieName)
     }
     throw err
   }
 }
+
+// qBittorrent WebUI < 5.2 names its session cookie "SID"; WebUI >= 5.2 names
+// it "QBT_SID_<port>" (qbittorrent/qBittorrent#24190). Match either, keeping
+// the actual name so it can be sent back on subsequent requests.
+const SESSION_COOKIE_PATTERN = /(?:^|;\s*)(SID|QBT_SID_\d+)=([^;]+)/
 
 export async function login(
   host: string,
@@ -128,7 +143,7 @@ export async function login(
   ssl: boolean,
   username: string,
   password: string
-): Promise<string> {
+): Promise<SessionCookie> {
   const baseUrl = buildBaseUrl(host, port, ssl)
   const url = `${baseUrl}/api/v2/auth/login`
   const body = new URLSearchParams({ username, password }).toString()
@@ -162,24 +177,25 @@ export async function login(
   }
 
   const setCookie = response.headers.get("set-cookie") ?? ""
-  const match = setCookie.match(/SID=([^;]+)/)
+  const match = setCookie.match(SESSION_COOKIE_PATTERN)
   if (!match) {
-    throw new Error("Authentication failed — SID cookie not found in response")
+    throw new Error("Authentication failed — session cookie not found in response")
   }
 
-  return match[1]
+  return { name: match[1], value: match[2] }
 }
 
 async function qbtFetch(
   url: string,
   host: string,
   baseUrl: string,
-  sid: string
+  sid: string,
+  cookieName = "SID"
 ): Promise<Response> {
   let response: Response
   try {
     response = await fetch(url, {
-      headers: { Cookie: `SID=${sid}` },
+      headers: { Cookie: `${cookieName}=${sid}` },
       signal: AbortSignal.timeout(ADAPTER_FETCH_TIMEOUT_MS),
     })
   } catch (err) {
@@ -240,7 +256,8 @@ export async function getTorrents(
   baseUrl: string,
   sid: string,
   tag?: string,
-  filter?: string
+  filter?: string,
+  cookieName = "SID"
 ): Promise<QbtTorrent[]> {
   const parts: string[] = []
   if (tag) parts.push(`tag=${encodeURIComponent(tag)}`)
@@ -248,25 +265,30 @@ export async function getTorrents(
   const qs = parts.join("&")
   const url = `${baseUrl}/api/v2/torrents/info${qs ? `?${qs}` : ""}`
   const host = new URL(baseUrl).hostname
-  const response = await qbtFetch(url, host, baseUrl, sid)
+  const response = await qbtFetch(url, host, baseUrl, sid, cookieName)
   return response.json() as Promise<QbtTorrent[]>
 }
 
-export async function getTransferInfo(baseUrl: string, sid: string): Promise<QbtTransferInfo> {
+export async function getTransferInfo(
+  baseUrl: string,
+  sid: string,
+  cookieName = "SID"
+): Promise<QbtTransferInfo> {
   const url = `${baseUrl}/api/v2/transfer/info`
   const host = new URL(baseUrl).hostname
-  const response = await qbtFetch(url, host, baseUrl, sid)
+  const response = await qbtFetch(url, host, baseUrl, sid, cookieName)
   return response.json() as Promise<QbtTransferInfo>
 }
 
 export async function syncMaindata(
   baseUrl: string,
   sid: string,
-  rid: number
+  rid: number,
+  cookieName = "SID"
 ): Promise<QbtMaindataResponse> {
   const url = `${baseUrl}/api/v2/sync/maindata?rid=${rid}`
   const host = new URL(baseUrl).hostname
-  const response = await qbtFetch(url, host, baseUrl, sid)
+  const response = await qbtFetch(url, host, baseUrl, sid, cookieName)
   const data: unknown = await response.json()
   if (!isQbtMaindataResponse(data)) {
     throw new Error("Invalid maindata response from qBittorrent")
