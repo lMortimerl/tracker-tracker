@@ -69,13 +69,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Log in to Docker Hub
-        if: steps.tag.outputs.should_release == 'true'
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
       - name: Set up QEMU (for arm64 cross-compilation)
         if: steps.tag.outputs.should_release == 'true'
         uses: docker/setup-qemu-action@v4
@@ -94,8 +87,6 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.tag.outputs.version }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-            docker.io/jordyjordy/tracker-tracker:${{ steps.tag.outputs.version }}
-            docker.io/jordyjordy/tracker-tracker:latest
           cache-from: |
             type=gha,scope=buildx-amd64
             type=gha,scope=buildx-arm64
@@ -149,11 +140,3 @@ jobs:
           body: ${{ steps.changelog.outputs.notes }}
           generate_release_notes: false
           files: sbom-tracker-tracker.spdx.json
-
-      - name: Sync README to Docker Hub
-        if: steps.tag.outputs.should_release == 'true'
-        uses: peter-evans/dockerhub-description@v5
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: jordyjordy/tracker-tracker
